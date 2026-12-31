@@ -38,6 +38,17 @@ class IMUFilter {
     int sample_count_ = 0;
 
    public:
+    // Suppress sample noise without imposing a ceiling on turning acceleration.
+    // Equal spacing gives the zero-phase (1,2,1)/4 kernel. With irregular
+    // timestamps, interpolate to the middle observation rather than its neighbors.
+    static Vec3d CenteredRate(const IMU &left, const IMU &center, const IMU &right) {
+        const double a = center.timestamp - left.timestamp;
+        const double b = right.timestamp - center.timestamp;
+        if (!(a > 0 && b > 0) || a + b >= 0.1) return center.angular_velocity;
+        const Vec3d interpolated = (b * left.angular_velocity + a * right.angular_velocity) / (a + b);
+        return 0.5 * (center.angular_velocity + interpolated);
+    }
+
     IMUFilter() { prev_filtered_.timestamp = -1; }
 
     // 设置滤波参数

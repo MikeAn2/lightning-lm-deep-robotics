@@ -164,9 +164,12 @@ class LaserMapping {
     std::vector<Vec4f> plane_coef_;          // plane coeffs
 
     std::mutex mtx_buffer_;
-    std::deque<double> time_buffer_;
-
-    std::deque<PointCloudType::Ptr> lidar_buffer_;
+    struct PendingScan {
+        CloudPtr cloud;
+        double stamp;
+        double measured_end = 0;  // RoboSense, from native point times
+    };
+    std::deque<PendingScan> lidar_buffer_;
     std::deque<lightning::IMUPtr> imu_buffer_;
 
     /// options
