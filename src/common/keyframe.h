@@ -25,6 +25,14 @@ class Keyframe {
         pose_opt_ = pose_lio_;
     }
 
+    // Set once before handing the keyframe to the loop worker. Zero means unavailable.
+    void SetBodyUp(const Vec3d& up, double midpoint) {
+        body_up_ = up;
+        up_time_ = midpoint;
+    }
+    double GetUpTime() const { return up_time_; }
+    const Vec3d& GetBodyUp() const { return body_up_; }
+
     unsigned long GetID() const { return id_; }
     CloudPtr GetCloud() const { return cloud_; }
 
@@ -62,6 +70,8 @@ class Keyframe {
     }
 
    protected:
+    double up_time_ = 0.0;
+    Vec3d body_up_ = Vec3d::Zero();
     unsigned long id_ = 0;
 
     double timestamp_ = 0;
