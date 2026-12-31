@@ -81,6 +81,14 @@ class LoopClosing {
     Keyframe::Ptr cur_kf_ = nullptr;
     std::vector<Keyframe::Ptr> all_keyframes_;
     std::vector<LoopCandidate> candidates_;
+    struct Wall {
+        size_t frame;
+        Vec3d normal;
+        Vec3d direction;
+        bool stable;
+    };
+    std::vector<Wall> walls_;
+    void ObserveDirections();
 
     AsyncMessageProcess<Keyframe::Ptr> kf_thread_;
 
