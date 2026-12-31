@@ -192,10 +192,14 @@ GlobalLocalization::Result GlobalLocalization::Search(const CloudPtr& scan) {
     std::stable_sort(candidates.begin(), candidates.end(),
                      [](const Candidate& a, const Candidate& b) { return a.descriptor > b.descriptor; });
     if (candidates.empty() || candidates.front().descriptor < .55) return result;
+    // Distinct nearby modes can lie inside one descriptor ring. Suppressing
+    // them before NDT also bypasses the competing-pose check after refinement.
+    // Keep the ten-seed budget and use the same half-ring radius at both gates.
+    constexpr double same_position = 0.5 * kRange / kRings;
     std::vector<Candidate> selected, accepted;
     for (auto candidate : candidates) {
         if (std::any_of(selected.begin(), selected.end(), [&](const Candidate& other) {
-                return SamePlace(candidate.pose, other.pose, 8, M_PI / 4);
+                return SamePlace(candidate.pose, other.pose, same_position, M_PI / 4);
             })) continue;
         selected.push_back(candidate);
         if (impl_->matcher->RefineInitialCandidate(sampled, candidate.pose, candidate.confidence)) {
@@ -209,7 +213,7 @@ GlobalLocalization::Result GlobalLocalization::Search(const CloudPtr& scan) {
     const auto& best = accepted.front();
     for (size_t i = 1; i < accepted.size(); ++i) {
         if (accepted[i].confidence >= .9 * best.confidence &&
-            !SamePlace(best.pose, accepted[i].pose, 3, 20 * M_PI / 180)) {
+            !SamePlace(best.pose, accepted[i].pose, same_position, 20 * M_PI / 180)) {
             LOG(INFO) << "Global initialization ambiguous; waiting for another view";
             return result;
         }
