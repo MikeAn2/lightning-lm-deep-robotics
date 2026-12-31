@@ -95,6 +95,27 @@ localization map-matching and RViz publication limits. The launcher preserves
 existing runtime YAML and explicit `--config` sampling choices. Sensor calibration
 is unchanged apart from the documented AGX internal-IMU transform.
 
+### Mapping constraints and loop validation
+
+The first keyframe anchors the pose graph. For inertial translation, integrating
+specific force in odometry coordinates and subtracting the change in corrected
+velocity gives a noisy upward direction. A rolling window attributes this
+measurement to the nearest keyframe at its time midpoint. The robust residual
+constrains tilt, leaving translation and rotation about gravity free. Windows
+crossing IMU outages are discarded. Repeated planar observations can also
+supply a relative heading residual between near-parallel vertical surfaces.
+An isolated wall, a line or a floor cannot establish a direction. These
+observations supply no target corner angle, distance, altitude or world heading.
+
+Registration operates in the historical keyframe's frame. A bounded 3D overlap
+search seeds coarse-to-fine NDT against a submap that excludes the recent scans.
+Convergence and the strict score threshold are required. A second scan from
+the query side, held out of the registration, must independently support the
+transform. At least two thirds of its occupied half-metre cells must match
+within half a metre. Sparse or contradictory revisits can therefore be missed.
+The graph first allows a wider robust loss for new loop edges, then applies the
+normal cutoff and rejects outliers before publishing corrections.
+
 ### Loop rejection and retries
 
 Miao's incremental path reuses vertex and Hessian-block allocation, but rebuilds
@@ -103,7 +124,7 @@ both the cost and Hessian in subsequent solves; retaining the edge in the graph
 does not make it active. All allocated Hessian blocks are cleared before each
 linearization. The mapping backend marks outliers inactive, restores the estimates
 from before that solve, and solves again before writing optimized keyframe poses.
-This removes rejected constraints without retaining their free-gauge displacement.
+This prevents the discarded edges from displacing the published solution.
 It does not establish that every surviving loop is geometrically correct.
 
 Successful loops retain the `loop_kf_gap` cooldown. Failed attempts instead use
@@ -126,16 +147,35 @@ available to DR consumers. Localization inserts the exact scan anchor before
 its first match, then receives subsequent predictions through IMU callbacks.
 Prediction advances from its own timestamp to the next native IMU timestamp.
 After a correction it starts at scan end, avoiding a second integration of the
-partial interval between the preceding IMU sample and scan end. This corrects
-the separate DR predictor; the scan deskewing and LiDAR correction are unchanged.
+partial interval between the preceding IMU sample and scan end.
 
-`LaserMapping::SyncPackages()` buffers LiDAR and IMU independently. It computes
-the scan end from the scan header plus the last retained point's relative time
-(or the mean scan duration for sparse/short scans), waits until the latest IMU
-timestamp covers that end, and consumes IMU samples through it. Deskewing sorts
-points by relative time and propagates/interpolates motion to the scan-end frame.
-The model needs temporal alignment of the measurements, not exact ROS message
-pairing or simultaneous callback execution.
+Deskewing retains a short history of motion knots for overlapping scans. At a
+LiDAR correction it moves that history into the corrected frame and integrates
+only the new interval. Each point uses the rotation increment in radians and
+interpolated translation at acquisition time, expressed in the final LiDAR frame.
+
+`LaserMapping::SyncPackages()` buffers each cloud together with its time bounds.
+For RoboSense, the minimum and maximum retained return times define the scan.
+Rebasing offsets to the earliest return preserves absolute acquisition time
+even when all returns precede the header. Discard a non-advancing end time,
+invalid offsets or a degenerate span. For Livox, retain the header and last
+offset with the existing short-scan fallback. Both paths wait for IMU coverage
+of the end and consume samples through that timestamp.
+
+An IMU interval over 100 ms breaks continuous inertial coverage. The estimator
+coasts in 3D over the missing interval with bounded prediction steps. Only a
+short, bracketed interruption can contribute an attenuated heading increment.
+After a gap, a heading seed must improve agreement with non-ground returns in
+the local map and beat competing headings. Resume the configured motion model
+for covered intervals.
+
+If LiDAR corrections are at least half a second apart but IMU coverage is
+continuous, compare the inertial translation with a recent corrected-velocity
+extrapolation. Refine the better seed by bounded translation steps in 3D.
+Adopt a new seed only on a substantial gain in local support. The rotation
+still comes from the gyro. After a long gap, blend velocity with displacement
+over the recent correction history. Long turns or weak geometry can still
+produce large errors. This fallback adds work during sparse input.
 
 M20's PointCloud2 `timestamp` is absolute seconds. The preprocessor subtracts
 the scan header and multiplies by 1000 to obtain milliseconds. Livox
@@ -151,11 +191,11 @@ their driver/time source. Synchronizing host arrival times or publishing `/clock
 does not correct wrong acquisition times. Playback rate changes scheduling while
 leaving stored sensor timestamps intact.
 
-Rejecting a backwards LiDAR header must preserve cloud/time queue pairing.
-Office and Library F contain 53 and 191 such headers respectively. Count received
-messages separately from processed scans. Online localization also retries a
-waiting LiDAR scan when IMU arrives; map matching uses the actual LIO scan-end
-timestamp rather than a substituted callback timestamp.
+Office and Library F contain 53 and 191 backwards LiDAR headers respectively.
+A backwards header can accompany newer returns. Count received messages,
+rejected measurements and processed scans separately. Online localization
+also retries a waiting LiDAR scan when IMU arrives. Map matching uses the
+actual LIO scan-end timestamp.
 
 ### Optional mapping input recording
 
@@ -229,10 +269,11 @@ roll and pitch.
 
 Descriptor similarity normalizes each populated sector and divides by the union
 of populated sectors. Dividing only by their intersection can give a strong
-score to a small accidental overlap. Ten spatially distinct proposals are checked
-with the existing full-3D NDT implementation. A candidate needs descriptor score
+score to a small accidental overlap. Up to ten distinct proposals are refined in
+full 3D. Suppression uses a half-ring (2 m) radius and 45 degrees so nearby
+modes can compete after refinement. A candidate needs descriptor score
 at least 0.55 and NDT confidence at least 2.2 (also respecting the configured NDT
-initialization threshold). A competing accepted pose at least 3 m or 20 degrees
+initialization threshold). A competing accepted pose at least 2 m or 20 degrees
 away with at least 90% of its NDT score rejects the result. These are rejection
 heuristics, not a proof of globally unique alignment.
 
